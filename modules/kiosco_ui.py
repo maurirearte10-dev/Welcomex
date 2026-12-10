@@ -398,11 +398,35 @@ class KioscoWindow(ctk.CTkToplevel):
             print(f"[ERROR] {e}")
             self.video_activo = False
     
+    def _tamano_letra_que_entra(self, texto, base, pad_logico, minimo=20):
+        """Tamaño de letra (≤ base) para que cada renglón de `texto` entre en el ancho
+        de la pantalla del kiosco, tanto horizontal como vertical (tótem)."""
+        import tkinter.font as tkfont
+        try:
+            self.update_idletasks()
+            ancho = self.main_frame.winfo_width()
+            alto = self.main_frame.winfo_height()
+            if ancho <= 1 or alto <= 1:
+                ancho, alto = self.winfo_screenwidth(), self.winfo_screenheight()
+            esc = ctk.ScalingTracker.get_widget_scaling(self)
+            disponible_w = ancho * 0.92 - 2 * pad_logico * esc
+            disponible_h = alto * 0.85
+            renglones = texto.split("\n")
+            for size in range(base, minimo - 1, -2):
+                f = tkfont.Font(family="Arial", size=-round(size * esc), weight="bold")
+                if (max(f.measure(r) for r in renglones) <= disponible_w
+                        and f.metrics("linespace") * len(renglones) <= disponible_h):
+                    return size
+            return minimo
+        except Exception:
+            return base
+
     def mostrar_mensaje_inicial(self):
         """Mostrar mensaje si no hay video"""
+        texto = f"{self.evento['nombre']}\n\n📱\n\nAcerca tu código QR"
         self.video_label.configure(
-            text=f"{self.evento['nombre']}\n\n📱\n\nAcerca tu código QR",
-            font=("Arial", 48, "bold"),
+            text=texto,
+            font=("Arial", self._tamano_letra_que_entra(texto, 48, 0), "bold"),
             text_color="#ffffff"
         )
     
@@ -962,11 +986,18 @@ class KioscoWindow(ctk.CTkToplevel):
             except:
                 pass
 
+        # En pantalla angosta (tótem vertical) menos margen interno; la letra se
+        # achica sola si un nombre largo no entra en el ancho
+        vertical = self.winfo_screenheight() > self.winfo_screenwidth()
+        pad_x = 40 if vertical else 80
+        tam = self._tamano_letra_que_entra(texto, 60, pad_x)
+
         # Reutilizar overlay si existe, solo cambiar contenido
         if hasattr(self, 'overlay') and self.overlay.winfo_exists():
             self.overlay.configure(fg_color=color)
             if hasattr(self, 'overlay_label'):
-                self.overlay_label.configure(text=texto)
+                self.overlay_label.configure(text=texto, font=("Arial", tam, "bold"))
+                self.overlay_label.pack_configure(padx=pad_x)
         else:
             # Crear nuevo overlay
             self.overlay = ctk.CTkFrame(self.main_frame,
@@ -976,9 +1007,9 @@ class KioscoWindow(ctk.CTkToplevel):
 
             self.overlay_label = ctk.CTkLabel(self.overlay,
                         text=texto,
-                        font=("Arial", 60, "bold"),
+                        font=("Arial", tam, "bold"),
                         text_color="#ffffff")
-            self.overlay_label.pack(padx=80, pady=60)
+            self.overlay_label.pack(padx=pad_x, pady=60)
 
         # Forzar actualización inmediata
         self.overlay.update_idletasks()
