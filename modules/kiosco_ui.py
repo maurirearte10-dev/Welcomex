@@ -135,6 +135,8 @@ class KioscoWindow(ctk.CTkToplevel):
         self.vlc_player = None
         self.vlc_media = None
         self._video_temporal_activo = False
+        self._temp_vlc_player = None
+        self._next_temp_player = None
         
         # Iniciar listener global SIEMPRE con suppress=True
         # suppress=True evita que Windows entregue la tecla al window activo,
@@ -793,89 +795,103 @@ class KioscoWindow(ctk.CTkToplevel):
             self._reproducir_video_temporal_opencv(video_path)
 
     def _reproducir_video_temporal_vlc(self, video_path):
-        """Reproducir video temporal reutilizando el mismo vlc_player (sin abrir ventana nueva)"""
-        try:
-            if not self.vlc_player or not self.vlc_instance:
-                raise Exception("vlc_player no disponible")
+        """Crea un player VLC nuevo por cada video temporal — evita acumulación de estado."""
+        import threading
 
-            # Marcar que estamos en modo temporal para que check_video_loop no interfiera
-            self._video_temporal_activo = True
+        if not self.vlc_instance:
+            self._reproducir_video_temporal_opencv(video_path)
+            return
 
-            # Desconectar listener anterior si quedó colgado
+        self._video_temporal_activo = True
+
+        # Destruir player temporal anterior si quedó colgado
+        self._destruir_temp_player()
+
+        def _crear_y_reproducir():
             try:
-                em = self.vlc_player.event_manager()
-                em.event_detach(vlc.EventType.MediaPlayerEndReached, self._on_video_temporal_end_event)
+                # Usar player pre-creado si está disponible (arranque instantáneo)
+                temp = getattr(self, '_next_temp_player', None)
+                self._next_temp_player = None
+                if not temp:
+                    temp = self.vlc_instance.media_player_new()
+                    if os.name == 'nt':
+                        temp.set_hwnd(self.video_label.winfo_id())
+                    else:
+                        temp.set_xwindow(self.video_label.winfo_id())
+                media = self.vlc_instance.media_new(video_path)
+                media.add_option('input-repeat=0')
+                temp.set_media(media)
+                media.release()
+                self._temp_vlc_player = temp
+                temp.play()
+                print(f"[KIOSCO] Video temporal VLC iniciado")
+            except Exception as e:
+                print(f"[ERROR] Error creando player temporal: {e}")
+                self.after(0, lambda: self._reproducir_video_temporal_opencv(video_path))
+
+        threading.Thread(target=_crear_y_reproducir, daemon=True).start()
+        # Poll arranca desde el hilo principal, con margen para que VLC empiece
+        self.after(1500, self._check_video_temporal_end)
+        # Pre-crear el próximo player en background mientras este corre (para escaneo instantáneo)
+        self.after(2000, self._precrear_next_temp_player)
+
+    def _precrear_next_temp_player(self):
+        """Pre-crea un player VLC listo mientras el actual corre — el próximo escaneo arranca al instante."""
+        import threading
+        if not self.vlc_instance or getattr(self, '_next_temp_player', None):
+            return
+
+        def _crear():
+            try:
+                p = self.vlc_instance.media_player_new()
+                if os.name == 'nt':
+                    p.set_hwnd(self.video_label.winfo_id())
+                else:
+                    p.set_xwindow(self.video_label.winfo_id())
+                self._next_temp_player = p
+                print(f"[KIOSCO] Player temporal siguiente pre-creado")
             except Exception:
                 pass
 
-            # Liberar media anterior si existe
-            if hasattr(self, '_temp_media_ref') and self._temp_media_ref:
-                try:
-                    self._temp_media_ref.release()
-                except Exception:
-                    pass
-                self._temp_media_ref = None
+        threading.Thread(target=_crear, daemon=True).start()
 
-            # Detener el loop actual y cargar el video de mesa SIN repetición
-            self.vlc_player.stop()
-            temp_media = self.vlc_instance.media_new(video_path)
-            temp_media.add_option('input-repeat=0')
-            self._temp_media_ref = temp_media  # guardar referencia para liberar después
-            self.vlc_player.set_media(temp_media)
-
-            # Registrar evento de fin
-            em = self.vlc_player.event_manager()
-            em.event_attach(vlc.EventType.MediaPlayerEndReached, self._on_video_temporal_end_event)
-
-            self.vlc_player.play()
-            print(f"[KIOSCO] Video temporal VLC iniciado")
-
-            # Backup poll por si el evento VLC no dispara
-            self.after(500, self._check_video_temporal_end)
-
-        except Exception as e:
-            print(f"[ERROR] Error VLC temporal: {e}, usando OpenCV...")
-            self._video_temporal_activo = False
-            self._reproducir_video_temporal_opencv(video_path)
-
-    def _on_video_temporal_end_event(self, event):
-        """VLC llama esto desde su hilo interno — delegar a hilo Tkinter con after(0)"""
-        self.after(0, self._finalizar_video_temporal)
+    def _destruir_temp_player(self):
+        """Detiene y libera el player temporal si existe."""
+        temp = getattr(self, '_temp_vlc_player', None)
+        if temp:
+            try:
+                temp.stop()
+                temp.release()
+            except Exception:
+                pass
+            self._temp_vlc_player = None
 
     def _finalizar_video_temporal(self):
-        """Punto central de fin del video temporal — siempre ejecutado en hilo Tkinter"""
+        """Fin del video temporal — siempre ejecutado en hilo Tkinter."""
         if not self._video_temporal_activo:
-            return  # ya manejado (evita doble disparo entre evento y poll)
-        try:
-            em = self.vlc_player.event_manager()
-            em.event_detach(vlc.EventType.MediaPlayerEndReached, self._on_video_temporal_end_event)
-        except Exception:
-            pass
-        # Liberar media temporal
-        if hasattr(self, '_temp_media_ref') and self._temp_media_ref:
-            try:
-                self._temp_media_ref.release()
-            except Exception:
-                pass
-            self._temp_media_ref = None
-        print(f"[KIOSCO] Video temporal finalizado")
+            return
         self._video_temporal_activo = False
+        self._destruir_temp_player()
+        print(f"[KIOSCO] Video temporal finalizado")
         self._mostrar_overlay_bienvenida()
 
     def _check_video_temporal_end(self):
-        """Backup poll por si el evento VLC MediaPlayerEndReached no dispara"""
+        """Poll de fin de video temporal — siempre en hilo Tkinter, sin acumulación."""
+        if not self._video_temporal_activo:
+            return
+        temp = getattr(self, '_temp_vlc_player', None)
+        if not temp:
+            # Player aún no creado por el hilo background, reintentar
+            self.after(300, self._check_video_temporal_end)
+            return
         try:
-            if not self._video_temporal_activo or not self.vlc_player:
-                return
-
-            state = self.vlc_player.get_state()
-
+            state = temp.get_state()
             if state in (vlc.State.Ended, vlc.State.Stopped, vlc.State.Error):
                 self._finalizar_video_temporal()
             else:
                 self.after(500, self._check_video_temporal_end)
         except Exception as e:
-            print(f"[ERROR] Error verificando video temporal: {e}")
+            print(f"[ERROR] verificando video temporal: {e}")
             self._finalizar_video_temporal()
 
     def _mostrar_overlay_bienvenida(self):
@@ -960,16 +976,26 @@ class KioscoWindow(ctk.CTkToplevel):
                 self.mostrar_overlay(f"✅ BIENVENIDO\n{nombre}\n{mesa}", "#10b981", 3000)
     
     def reanudar_video_principal(self, estado_previo):
-        """Reanudar video loop principal recargando el media con loop"""
+        """Reanudar video loop principal — retoma el player pausado sin recargar del disco."""
+        # Si ya hay otro video temporal corriendo (escaneo nuevo mientras overlay activo), no interrumpir
+        if self._video_temporal_activo:
+            print(f"[KIOSCO] reanudar_video_principal ignorado — hay video temporal activo")
+            return
         print(f"[KIOSCO] Reanudando video principal")
         self.video_activo = estado_previo
         if self.video_activo:
-            if hasattr(self, 'vlc_player') and self.vlc_player and self.vlc_instance:
+            if hasattr(self, 'vlc_player') and self.vlc_player:
                 try:
-                    self.vlc_media = self.vlc_instance.media_new(self.video_path)
-                    self.vlc_media.add_option('input-repeat=65535')
-                    self.vlc_player.set_media(self.vlc_media)
-                    self.vlc_player.play()
+                    state = self.vlc_player.get_state()
+                    if state in (vlc.State.Paused, vlc.State.Stopped):
+                        # Player ya tiene el media cargado — solo hace falta play()
+                        self.vlc_player.play()
+                    else:
+                        # Caso raro: recargar desde disco como fallback
+                        self.vlc_media = self.vlc_instance.media_new(self.video_path)
+                        self.vlc_media.add_option('input-repeat=65535')
+                        self.vlc_player.set_media(self.vlc_media)
+                        self.vlc_player.play()
                     print(f"[KIOSCO] Video loop VLC reanudado")
                 except Exception as e:
                     print(f"[KIOSCO] Error reanudando VLC: {e}")
@@ -1094,14 +1120,9 @@ class KioscoWindow(ctk.CTkToplevel):
                 pass
     
     def _on_close_attempt(self):
-        """Intercepta Alt+F4 y el botón X del window manager — ignora sin contraseña."""
-        print(f"[KIOSCO {self.kiosco_id}] Intento de cierre bloqueado (Alt+F4 / WM_DELETE_WINDOW)")
-        # Restaurar foco y topmost por si el WM los hubiera quitado
-        try:
-            self.attributes('-topmost', True)
-            self.focus_force()
-        except Exception:
-            pass
+        """Cierra el kiosco directamente al presionar la X o Alt+F4."""
+        print(f"[KIOSCO {self.kiosco_id}] Cerrando por X / Alt+F4")
+        self.cerrar_directo()
 
     def _on_emergency_corner_click(self, event=None):
         """Click en esquina superior izquierda (zona 60x60 px).

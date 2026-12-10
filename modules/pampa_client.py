@@ -352,14 +352,12 @@ class PampaClient:
     # VALIDACIÓN CON JWT
     # ==============================================
 
-    def validate_license(self, license_key: str, force_online: bool = False, app_version: str = None) -> dict:
+    def validate_license(self, license_key: str, force_online: bool = False, app_version: str = None, explicit_activation: bool = False) -> dict:
         """
         Valida una licencia usando JWT.
-
-        - Si hay token local válido (< 48h): permite uso offline
-        - Si no hay token o expiró: valida online y recibe nuevo JWT
-        - Si hardware_id no coincide: bloquea (token copiado)
+        explicit_activation=True: el usuario activó manualmente — permite registrar hardware tras liberación.
         """
+        self._explicit_activation = explicit_activation
         _offline_limit_ctx = None  # Set if offline limit exceeded, used as fallback in exception handlers
 
         # Forzar online si hay cache viejo (migración)
@@ -454,7 +452,8 @@ class PampaClient:
                     "hardware": hardware,
                     "machine_name": self.get_machine_name(),
                     "app_version": app_version,
-                    "clock_tampered": clock_warning_online is not None
+                    "clock_tampered": clock_warning_online is not None,
+                    "explicit_activation": getattr(self, '_explicit_activation', False),
                 },
                 timeout=15
             )

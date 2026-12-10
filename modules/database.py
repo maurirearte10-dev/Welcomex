@@ -707,16 +707,32 @@ class DatabaseManager:
         finally:
             self.disconnect()
 
+    def contar_invitados_evento(self, evento_id):
+        """Retorna (total, acreditados) con una sola query COUNT — rápido para cards"""
+        self.connect()
+        try:
+            self.cursor.execute("""
+                SELECT COUNT(*) as total,
+                       SUM(CASE WHEN presente=1 THEN 1 ELSE 0 END) as acreditados
+                FROM invitados WHERE evento_id = ?
+            """, (evento_id,))
+            row = self.cursor.fetchone()
+            return (row['total'] or 0, int(row['acreditados'] or 0))
+        except:
+            return (0, 0)
+        finally:
+            self.disconnect()
+
     def obtener_invitados_evento(self, evento_id):
         """Obtener todos los invitados de un evento"""
         self.connect()
         try:
             self.cursor.execute("""
-                SELECT * FROM invitados 
-                WHERE evento_id = ? 
+                SELECT * FROM invitados
+                WHERE evento_id = ?
                 ORDER BY apellido, nombre
             """, (evento_id,))
-            
+
             return [dict(row) for row in self.cursor.fetchall()]
         except:
             return []

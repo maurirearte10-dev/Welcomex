@@ -199,6 +199,16 @@ class WelcomeXApp(ctk.CTk):
         elif license_status == "hardware_replaced":
             # Licencia fue activada en otra PC
             self.mostrar_hardware_reemplazado()
+        elif license_status == "requires_reactivation":
+            # Admin liberó el hardware — debe activar manualmente
+            self.mostrar_activacion_licencia(
+                mensaje="El soporte liberó esta licencia. Ingresá tu clave nuevamente para reactivar."
+            )
+        elif license_status == "cooldown":
+            # Demasiados intentos fallidos
+            self.mostrar_activacion_licencia(
+                mensaje="Demasiados intentos fallidos. Esperá unos minutos antes de volver a intentar."
+            )
         else:
             # Sin licencia → Login (con opción de activar)
             self.mostrar_login()
@@ -2561,41 +2571,50 @@ class WelcomeXApp(ctk.CTk):
 
             status = result.get('status', 'unknown')
 
+            # Fecha exacta de vencimiento formateada
+            fecha_exacta = ""
+            if expires_at_str:
+                try:
+                    exp_dt = datetime.fromisoformat(expires_at_str)
+                    fecha_exacta = exp_dt.strftime("%d/%m/%Y a las %H:%M")
+                except Exception:
+                    pass
+
             if not result.get('valid'):
                 if status == 'expired':
                     bg_color, icono = "#4a1d1d", "🔴"
                     texto_estado = t("license_status.expired")
-                    texto_sub = t("license_status.renew_license")
+                    texto_sub = f"Venció el {fecha_exacta}" if fecha_exacta else t("license_status.renew_license")
                     color_texto, color_sub = COLORS["danger"], "#fca5a5"
                 else:
                     bg_color, icono = "#4a1d1d", "⛔"
                     texto_estado = t("license_status.invalid")
-                    texto_sub = result.get('message', t("license_status.contact_support"))[:25]
+                    texto_sub = result.get('message', t("license_status.contact_support"))[:30]
                     color_texto, color_sub = COLORS["danger"], "#fca5a5"
             elif dias == 0 and horas is not None and horas > 0:
                 bg_color, icono = "#4a1d1d", "🔴"
-                texto_estado = f"VENCE EN {horas} HORA{'S' if horas != 1 else ''}"
-                texto_sub = t("license_status.renew_urgent")
+                texto_estado = f"VENCE HOY a las {datetime.fromisoformat(expires_at_str).strftime('%H:%M') if expires_at_str else ''}"
+                texto_sub = f"En {horas} hora{'s' if horas != 1 else ''} — renovar urgente"
                 color_texto, color_sub = COLORS["danger"], "#fca5a5"
             elif dias <= 3:
                 bg_color, icono = "#4a1d1d", "🔴"
                 texto_estado = t("license_status.expires_in", days=dias, plural='S' if dias != 1 else '')
-                texto_sub = t("license_status.renew_urgent")
+                texto_sub = f"Vence el {fecha_exacta}" if fecha_exacta else t("license_status.renew_urgent")
                 color_texto, color_sub = COLORS["danger"], "#fca5a5"
             elif dias <= 7:
                 bg_color, icono = "#4a3f1d", "🟠"
                 texto_estado = t("license_status.expires_in", days=dias, plural='S' if dias != 1 else '')
-                texto_sub = t("license_status.consider_renew")
+                texto_sub = f"Vence el {fecha_exacta}" if fecha_exacta else t("license_status.consider_renew")
                 color_texto, color_sub = COLORS["warning"], "#fde68a"
             elif dias <= 30:
                 bg_color, icono = "#1d3a4a", "🟡"
                 texto_estado = t("license_status.expires_in", days=dias, plural='S' if dias != 1 else '')
-                texto_sub = t("license_status.valid")
+                texto_sub = f"Vence el {fecha_exacta}" if fecha_exacta else t("license_status.valid")
                 color_texto, color_sub = "#fbbf24", "#bfdbfe"
             else:
                 bg_color, icono = "#1d4a2a", "🟢"
                 texto_estado = t("license_status.valid")
-                texto_sub = t("license_status.valid_days", days=dias)
+                texto_sub = f"Vence el {fecha_exacta}" if fecha_exacta else t("license_status.valid_days", days=dias)
                 color_texto, color_sub = COLORS["success"], "#86efac"
 
             frame_lic.configure(fg_color=bg_color)
@@ -5710,6 +5729,16 @@ class WelcomeXApp(ctk.CTk):
                     print(f"[WelcomeX] ❌ Licencia activada en otro equipo")
                     return "hardware_replaced"
 
+                # Hardware liberado por admin — requiere activación explícita
+                if status == 'requires_reactivation':
+                    print(f"[WelcomeX] ❌ Hardware liberado — requiere activación manual")
+                    return "requires_reactivation"
+
+                # Cooldown por intentos fallidos
+                if status == 'cooldown':
+                    print(f"[WelcomeX] ❌ IP en cooldown por intentos fallidos")
+                    return "cooldown"
+
                 # Error de conexión sin token válido
                 if status == 'connection_error':
                     # Verificar si hay token local todavía utilizable
@@ -5756,7 +5785,7 @@ class WelcomeXApp(ctk.CTk):
         finally:
             db.disconnect()
 
-    def mostrar_activacion_licencia(self):
+    def mostrar_activacion_licencia(self, mensaje: str = ""):
         """Pantalla de activación de licencia"""
         self.limpiar_ventana()
 
@@ -5773,7 +5802,13 @@ class WelcomeXApp(ctk.CTk):
                     font=("Arial", 32, "bold")).pack(pady=(0, 10))
 
         ctk.CTkLabel(inner, text="Ingresa tu clave de licencia para activar WelcomeX",
-                    font=("Arial", 14), text_color=COLORS["text_light"]).pack(pady=(0, 30))
+                    font=("Arial", 14), text_color=COLORS["text_light"]).pack(pady=(0, 10))
+
+        if mensaje:
+            ctk.CTkLabel(inner, text=mensaje, font=("Arial", 12),
+                        text_color=COLORS["danger"], wraplength=420).pack(pady=(0, 20))
+        else:
+            ctk.CTkFrame(inner, height=10, fg_color="transparent").pack()
 
         # Entry para la clave (pre-rellenar con clave guardada si existe)
         saved_key = self.cargar_license_key() or ""
@@ -5834,7 +5869,7 @@ class WelcomeXApp(ctk.CTk):
 
         def _activar_bg(license_key: str):
             try:
-                result = self.pampa.validate_license(license_key, force_online=True)
+                result = self.pampa.validate_license(license_key, force_online=True, explicit_activation=True)
             except Exception as e:
                 result = {"valid": False, "status": "error", "message": str(e)}
             self.after(0, lambda r=result: _activar_done(license_key, r))
