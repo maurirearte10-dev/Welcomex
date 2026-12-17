@@ -4372,6 +4372,10 @@ class WelcomeXApp(ctk.CTk):
         self._op_sel_row_frame  = None
         self._operator_panel_inline_ref = self  # para el kiosco
 
+        srv = getattr(self, '_tablet_srv', None)
+        if srv and srv.evento.get('id') != evento.get('id'):
+            self._tablet_detener()
+
         for w in self.content.winfo_children():
             w.destroy()
 
@@ -4396,6 +4400,11 @@ class WelcomeXApp(ctk.CTk):
                       height=34, font=("Arial", 12),
                       fg_color="transparent", border_width=1,
                       border_color=COLORS["border"]).pack(side="right", padx=10)
+
+        ctk.CTkButton(header, text="📱 Tablet",
+                      command=self._tablet_abrir_dialogo,
+                      height=34, font=("Arial", 12, "bold"),
+                      fg_color=COLORS["primary"]).pack(side="right", padx=(0, 4))
 
         # ── Buscador ──────────────────────────────────────────────────
         search_frame = ctk.CTkFrame(root, fg_color="transparent")
@@ -4481,6 +4490,7 @@ class WelcomeXApp(ctk.CTk):
                 self._op_kiosco.operator_panel_ref = None
             except Exception:
                 pass
+        self._tablet_detener()
         self.mostrar_eventos()
 
     def _op_refresh(self):
@@ -4707,6 +4717,98 @@ class WelcomeXApp(ctk.CTk):
                 except Exception:
                     pass
             self._op_refresh()
+
+    # ── Recepción desde la tablet ─────────────────────────────────────
+
+    def _tablet_iniciar(self):
+        """Arranca el panel web para la tablet (si no estaba corriendo)."""
+        from modules.tablet_server import ServidorTablet
+        srv = getattr(self, '_tablet_srv', None)
+        if srv and srv.activo:
+            return srv
+        srv = ServidorTablet(self._op_evento)
+        srv.iniciar()
+        self._tablet_srv = srv
+        self._tablet_poll()
+        return srv
+
+    def _tablet_poll(self):
+        """Ejecuta en el hilo de la ventana lo que pidió la tablet (video, sonido)."""
+        srv = getattr(self, '_tablet_srv', None)
+        if not srv or not srv.activo:
+            self._tablet_poll_job = None
+            return
+        srv.procesar_cola(getattr(self, '_op_kiosco', None))
+        self._tablet_poll_job = self.after(250, self._tablet_poll)
+
+    def _tablet_detener(self):
+        job = getattr(self, '_tablet_poll_job', None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._tablet_poll_job = None
+        srv = getattr(self, '_tablet_srv', None)
+        if srv:
+            srv.detener()
+        self._tablet_srv = None
+
+    def _tablet_abrir_dialogo(self):
+        """Muestra el QR, la dirección y el PIN para conectar la tablet."""
+        try:
+            srv = self._tablet_iniciar()
+        except Exception as e:
+            self.mostrar_mensaje("Error", f"No se pudo activar la tablet:\n{e}", "error")
+            return
+
+        d = ctk.CTkToplevel(self)
+        d.title("Recepción desde la tablet")
+        d.geometry("460x640")
+        d.configure(fg_color=COLORS["bg"])
+        d.transient(self)
+        d.attributes("-topmost", True)
+
+        ctk.CTkLabel(d, text="📱 Recepción desde la tablet",
+                     font=("Arial", 18, "bold"),
+                     text_color=COLORS["gold"]).pack(pady=(18, 4))
+        ctk.CTkLabel(d, text="Conectá la tablet al mismo Wi-Fi que esta PC\ny escaneá el código con la cámara.",
+                     font=("Arial", 13), text_color=COLORS["text_light"],
+                     justify="center").pack(pady=(0, 10))
+
+        try:
+            import qrcode
+            from PIL import Image
+            img = qrcode.make(srv.url_con_pin()).convert("RGB").resize((260, 260), Image.NEAREST)
+            qr_img = ctk.CTkImage(light_image=img, dark_image=img, size=(260, 260))
+            lbl_qr = ctk.CTkLabel(d, text="", image=qr_img)
+            lbl_qr.image = qr_img
+            lbl_qr.pack(pady=6)
+        except Exception as e:
+            print(f"[Tablet] No se pudo generar el QR: {e}")
+
+        ctk.CTkLabel(d, text="O abrí en el navegador de la tablet:",
+                     font=("Arial", 12), text_color=COLORS["text_light"]).pack(pady=(10, 0))
+        ctk.CTkLabel(d, text=srv.url(), font=("Consolas", 18, "bold"),
+                     text_color=COLORS["text"]).pack()
+        ctk.CTkLabel(d, text=f"PIN: {srv.pin}", font=("Consolas", 26, "bold"),
+                     text_color=COLORS["gold"]).pack(pady=(8, 2))
+        ctk.CTkLabel(d, text="El PIN cambia cada vez que se vuelve a activar.\n"
+                             "Si Windows pregunta por el firewall, permití redes privadas.",
+                     font=("Arial", 11), text_color=COLORS["text_light"],
+                     justify="center").pack(pady=(6, 12))
+
+        fila = ctk.CTkFrame(d, fg_color="transparent")
+        fila.pack(fill="x", padx=20, pady=(0, 16))
+
+        def _desactivar():
+            self._tablet_detener()
+            d.destroy()
+
+        ctk.CTkButton(fila, text="Desactivar tablet", command=_desactivar,
+                      height=40, fg_color=COLORS["danger"]).pack(side="left", expand=True, fill="x", padx=(0, 6))
+        ctk.CTkButton(fila, text="Listo", command=d.destroy,
+                      height=40, fg_color=COLORS["primary"]).pack(side="left", expand=True, fill="x")
 
     def _op_repetir(self):
         inv    = self._op_sel
